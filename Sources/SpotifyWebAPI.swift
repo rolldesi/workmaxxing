@@ -29,14 +29,33 @@ final class SpotifyWebAPI: NSObject, ObservableObject {
             try? data.write(to: file)
         }
     }
-    private static let scopes = "user-read-playback-state user-modify-playback-state user-read-currently-playing"
+    /// Library scopes added for the full player; older sign-ins lack them.
+    static let libraryScopes: Set<String> = [
+        "playlist-read-private", "playlist-read-collaborative",
+        "user-library-read", "user-library-modify", "user-read-recently-played",
+    ]
+    private static let scopes = (["user-read-playback-state", "user-modify-playback-state", "user-read-currently-playing"]
+        + libraryScopes.sorted()).joined(separator: " ")
+    private static let grantedScopesKey = "cmuxFork.spotify.grantedScopes"
 
     struct Track: Identifiable, Hashable {
         let id: String
         let uri: String
         let name: String
         let artists: String
+        let album: String
         let imageURL: URL?
+        let largeImageURL: URL?
+        let durationMs: Int
+    }
+
+    struct Playlist: Identifiable, Hashable {
+        let id: String
+        let uri: String
+        let name: String
+        let owner: String
+        let imageURL: URL?
+        let trackCount: Int
     }
 
     @Published var clientId: String {
@@ -45,7 +64,13 @@ final class SpotifyWebAPI: NSObject, ObservableObject {
     @Published private(set) var isSignedIn: Bool
     @Published private(set) var searchResults: [Track] = []
     @Published private(set) var queue: [Track] = []
+    @Published private(set) var playlists: [Playlist] = []
+    @Published private(set) var recent: [Track] = []
+    @Published private(set) var grantedScopes: Set<String>
     @Published private(set) var lastError: String?
+
+    /// True when this sign-in predates the library scopes; Connect again to add them.
+    var needsLibraryConsent: Bool { !Self.libraryScopes.isSubset(of: grantedScopes) }
 
     private var accessToken: String?
     private var accessTokenExpiry = Date.distantPast
@@ -55,6 +80,7 @@ final class SpotifyWebAPI: NSObject, ObservableObject {
     override init() {
         clientId = UserDefaults.standard.string(forKey: Self.clientIdKey) ?? ""
         isSignedIn = SpotifyKeychain.readRefreshToken() != nil
+        grantedScopes = Set(UserDefaults.standard.stringArray(forKey: Self.grantedScopesKey) ?? [])
         super.init()
     }
 
@@ -147,10 +173,17 @@ final class SpotifyWebAPI: NSObject, ObservableObject {
             accessToken = token
             accessTokenExpiry = Date().addingTimeInterval((json["expires_in"] as? Double) ?? 3600)
             if let refresh = json["refresh_token"] as? String { SpotifyKeychain.writeRefreshToken(refresh) }
+            if let scope = json["scope"] as? String {
+                grantedScopes = Set(scope.split(separator: " ").map(String.init))
+                UserDefaults.standard.set(Array(grantedScopes), forKey: Self.grantedScopesKey)
+            }
             let wasSignedIn = isSignedIn
             isSignedIn = true
             lastError = nil
-            if !wasSignedIn { SpotifyModel.shared.refresh() }
+            if !wasSignedIn {
+                SpotifyModel.shared.refresh()
+                Task { await loadLibrary() }
+            }
         } catch {
             lastError = error.localizedDescription
         }
@@ -196,10 +229,50 @@ final class SpotifyWebAPI: NSObject, ObservableObject {
         await refreshQueue()
     }
 
+    // MARK: Library
+
+    /// The user's playlists and recently played tracks, for the full player.
+    func loadLibrary() async {
+        guard isSignedIn, !needsLibraryConsent else { return }
+        if let data = await call("GET", "/me/playlists", query: [URLQueryItem(name: "limit", value: "50")]),
+           let page = try? JSONDecoder().decode(PlaylistsJSON.self, from: data) {
+            playlists = page.items.compactMap { $0?.playlist }
+        }
+        if let data = await call("GET", "/me/player/recently-played", query: [URLQueryItem(name: "limit", value: "40")]),
+           let page = try? JSONDecoder().decode(ItemsJSON.self, from: data) {
+            var seen = Set<String>()
+            recent = page.items.compactMap { $0.track?.track }.filter { seen.insert($0.id).inserted }
+        }
+    }
+
+    func playlistTracks(_ playlist: Playlist) async -> [Track] {
+        guard let data = await call("GET", "/playlists/\(playlist.id)/tracks", query: [URLQueryItem(name: "limit", value: "100")]),
+              let page = try? JSONDecoder().decode(ItemsJSON.self, from: data) else { return [] }
+        return page.items.compactMap { $0.track?.track }
+    }
+
+    func likedTracks() async -> [Track] {
+        guard let data = await call("GET", "/me/tracks", query: [URLQueryItem(name: "limit", value: "50")]),
+              let page = try? JSONDecoder().decode(ItemsJSON.self, from: data) else { return [] }
+        return page.items.compactMap { $0.track?.track }
+    }
+
+    func isLiked(trackId: String) async -> Bool {
+        guard let data = await call("GET", "/me/tracks/contains", query: [URLQueryItem(name: "ids", value: trackId)]),
+              let flags = try? JSONDecoder().decode([Bool].self, from: data) else { return false }
+        return flags.first ?? false
+    }
+
+    func setLiked(trackId: String, _ liked: Bool) async {
+        _ = await call(liked ? "PUT" : "DELETE", "/me/tracks", query: [URLQueryItem(name: "ids", value: trackId)])
+    }
+
     // MARK: Playback
 
     struct PlaybackState {
         struct Item {
+            let id: String?
+            let uri: String
             let name: String
             let artists: String
             let imageURL: URL?
@@ -220,6 +293,8 @@ final class SpotifyWebAPI: NSObject, ObservableObject {
         guard !data.isEmpty, let player = try? JSONDecoder().decode(PlayerJSON.self, from: data) else { return .some(nil) }
         let item = player.item.map { json in
             PlaybackState.Item(
+                id: json.id,
+                uri: json.uri,
                 name: json.name,
                 artists: (json.artists ?? []).map(\.name).joined(separator: ", "),
                 imageURL: (json.album?.images?.first?.url ?? json.images?.first?.url).flatMap(URL.init(string:)),
@@ -310,7 +385,10 @@ final class SpotifyWebAPI: NSObject, ObservableObject {
     private struct TrackJSON: Decodable {
         struct Named: Decodable { let name: String }
         struct Image: Decodable { let url: String }
-        struct Album: Decodable { let images: [Image]? }
+        struct Album: Decodable {
+            let name: String?
+            let images: [Image]?
+        }
         let id: String?
         let uri: String
         let name: String
@@ -321,13 +399,17 @@ final class SpotifyWebAPI: NSObject, ObservableObject {
 
         var track: Track? {
             guard let id else { return nil }
-            let image = album?.images?.last?.url ?? images?.last?.url
+            let small = album?.images?.last?.url ?? images?.last?.url
+            let large = album?.images?.first?.url ?? images?.first?.url
             return Track(
                 id: id,
                 uri: uri,
                 name: name,
                 artists: (artists ?? []).map(\.name).joined(separator: ", "),
-                imageURL: image.flatMap(URL.init(string:))
+                album: album?.name ?? "",
+                imageURL: small.flatMap(URL.init(string:)),
+                largeImageURL: large.flatMap(URL.init(string:)),
+                durationMs: duration_ms ?? 0
             )
         }
     }
@@ -339,6 +421,38 @@ final class SpotifyWebAPI: NSObject, ObservableObject {
 
     private struct QueueJSON: Decodable {
         let queue: [TrackJSON]
+    }
+
+    /// Pages whose items wrap a track (playlist items, liked songs, recently played).
+    private struct ItemsJSON: Decodable {
+        struct Item: Decodable { let track: TrackJSON? }
+        let items: [Item]
+    }
+
+    private struct PlaylistsJSON: Decodable {
+        struct Owner: Decodable { let display_name: String? }
+        struct Tracks: Decodable { let total: Int? }
+        struct Image: Decodable { let url: String }
+        struct Item: Decodable {
+            let id: String
+            let uri: String
+            let name: String
+            let owner: Owner?
+            let images: [Image]?
+            let tracks: Tracks?
+
+            var playlist: Playlist {
+                Playlist(
+                    id: id,
+                    uri: uri,
+                    name: name,
+                    owner: owner?.display_name ?? "",
+                    imageURL: images?.first.flatMap { URL(string: $0.url) },
+                    trackCount: tracks?.total ?? 0
+                )
+            }
+        }
+        let items: [Item?]
     }
 
     private struct PlayerJSON: Decodable {
@@ -390,90 +504,5 @@ private enum SpotifyKeychain {
 
     static func deleteRefreshToken() {
         SecItemDelete(query as CFDictionary)
-    }
-}
-
-/// Search and queue under the Spotify player when its tab is large enough.
-struct SpotifyLibraryView: View {
-    @ObservedObject private var api = SpotifyWebAPI.shared
-    @ObservedObject private var player = SpotifyModel.shared
-    @State private var showsQueue = false
-    @State private var query = ""
-    @State private var draftClientId = ""
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if api.clientId.isEmpty {
-                setup
-            } else if !api.isSignedIn {
-                Button(String(localized: "spotify.api.connect", defaultValue: "Connect Spotify Account"), action: api.signIn)
-            } else {
-                Picker("", selection: $showsQueue) {
-                    Text(String(localized: "spotify.api.search", defaultValue: "Search")).tag(false)
-                    Text(String(localized: "spotify.api.queue", defaultValue: "Queue")).tag(true)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                if showsQueue {
-                    trackList(api.queue, showsAdd: false)
-                        .task { await api.refreshQueue() }
-                } else {
-                    TextField(String(localized: "spotify.api.searchPlaceholder", defaultValue: "Search songs"), text: $query)
-                        .textFieldStyle(.roundedBorder)
-                        .onSubmit { Task { await api.search(query) } }
-                    trackList(api.searchResults, showsAdd: true)
-                }
-            }
-            if let error = api.lastError {
-                Text(error).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
-            }
-        }
-    }
-
-    private var setup: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(String(localized: "spotify.api.setup", defaultValue: "Paste your Spotify app's Client ID to turn on search and the queue. Its redirect URI must be cmux-spotify://callback."))
-                .font(.caption)
-                .foregroundStyle(.white.opacity(0.7))
-            HStack {
-                TextField(String(localized: "spotify.api.clientId", defaultValue: "Client ID"), text: $draftClientId)
-                    .textFieldStyle(.roundedBorder)
-                Button(String(localized: "spotify.api.save", defaultValue: "Save")) {
-                    api.clientId = draftClientId.trimmingCharacters(in: .whitespacesAndNewlines)
-                    api.signIn()
-                }
-                .disabled(draftClientId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
-        }
-    }
-
-    private func trackList(_ tracks: [SpotifyWebAPI.Track], showsAdd: Bool) -> some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 6) {
-                ForEach(Array(tracks.enumerated()), id: \.offset) { _, track in
-                    HStack(spacing: 8) {
-                        AsyncImage(url: track.imageURL) { image in
-                            image.resizable().scaledToFill()
-                        } placeholder: {
-                            Color.white.opacity(0.08)
-                        }
-                        .frame(width: 32, height: 32)
-                        .clipShape(RoundedRectangle(cornerRadius: 4))
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(track.name).font(.callout).lineLimit(1)
-                            Text(track.artists).font(.caption).foregroundStyle(.white.opacity(0.6)).lineLimit(1)
-                        }
-                        Spacer(minLength: 4)
-                        Button { player.play(uri: track.uri) } label: { Image(systemName: "play.fill") }
-                            .help(String(localized: "spotify.api.playNow", defaultValue: "Play now"))
-                        if showsAdd {
-                            Button { Task { await api.addToQueue(track) } } label: { Image(systemName: "text.badge.plus") }
-                                .help(String(localized: "spotify.api.addToQueue", defaultValue: "Add to queue"))
-                        }
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-        }
     }
 }

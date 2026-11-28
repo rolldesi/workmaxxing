@@ -346,7 +346,7 @@ struct AppWidgetPanelView: View {
     var body: some View {
         Group {
             switch panel.kind {
-            case .spotify: SpotifyWidgetView()
+            case .spotify: SpotifyPlayerView()
             case .stickyNote: StickyNoteView(panel: panel)
             case .promptQueue: PromptQueueView(panel: panel)
             case .vault: VaultView(panel: panel)
@@ -451,6 +451,9 @@ final class SpotifyModel: ObservableObject {
     @Published private(set) var shuffling = false
     @Published private(set) var repeating = false
     @Published private(set) var volume: Double = 50
+    @Published private(set) var trackId: String?
+    @Published private(set) var trackURI: String?
+    @Published private(set) var isLiked = false
     @Published private(set) var lastError: String?
 
     private var viewers = 0
@@ -509,6 +512,11 @@ final class SpotifyModel: ObservableObject {
             return
         }
         status = state.isPlaying ? .playing : .paused
+        if item.id != trackId {
+            trackId = item.id
+            if let id = item.id { Task { isLiked = await api.isLiked(trackId: id) } } else { isLiked = false }
+        }
+        trackURI = item.uri
         track = item.name
         artist = item.artists
         artworkURL = item.imageURL
@@ -526,7 +534,7 @@ final class SpotifyModel: ObservableObject {
             if $0.status == .playing {
                 await $0.api.player("PUT", "/pause")
             } else {
-                await $0.resume(uris: nil)
+                await $0.resume(body: nil)
             }
         }
     }
@@ -545,13 +553,37 @@ final class SpotifyModel: ObservableObject {
 
     /// Plays a track (or other Spotify URI) now.
     func play(uri: String) {
-        perform { await $0.resume(uris: [uri]) }
+        perform { await $0.resume(body: ["uris": [uri]]) }
+    }
+
+    /// Plays a list of tracks starting at one, so next/previous move through the list.
+    func play(uris: [String], startingAt index: Int) {
+        perform { await $0.resume(body: ["uris": Array(uris.prefix(100)), "offset": ["position": index]]) }
+    }
+
+    /// Plays a playlist or album, optionally from one of its tracks.
+    func play(context: String, from trackURI: String? = nil) {
+        var body: [String: Any] = ["context_uri": context]
+        if let trackURI { body["offset"] = ["uri": trackURI] }
+        perform { await $0.resume(body: body) }
+    }
+
+    func seek(to seconds: Double) {
+        position = seconds
+        positionReadAt = Date()
+        perform { await $0.api.player("PUT", "/seek", query: ["position_ms": String(Int(seconds * 1000))]) }
+    }
+
+    func toggleLike() {
+        guard let trackId else { return }
+        let liked = !isLiked
+        isLiked = liked
+        Task { await api.setLiked(trackId: trackId, liked) }
     }
 
     /// Starts or resumes playback, on the active device or else this Mac,
     /// starting Spotify hidden when nothing is available to play on.
-    private func resume(uris: [String]?) async {
-        let body: [String: Any]? = uris.map { ["uris": $0] }
+    private func resume(body: [String: Any]?) async {
         if await api.player("PUT", "/play", body: body) { return }
         var device = await api.playbackDevice()
         if device == nil { device = await startSpotifyHidden() }
@@ -586,161 +618,7 @@ final class SpotifyModel: ObservableObject {
     }
 }
 
-/// Spotify mini player that changes shape with the tab's size: a spinning
-/// record with the song and a skip button when small, artwork and controls
-/// when medium, and a progress bar when large.
-private struct SpotifyWidgetView: View {
-    @ObservedObject private var spotify = SpotifyModel.shared
-    /// Search and queue in place of the player when the tab is too small for both.
-    @State private var showsLibrary = false
-
-    var body: some View {
-        GeometryReader { geometry in
-            let size = geometry.size
-            Group {
-                switch spotify.status {
-                case _ where showsLibrary && !(size.width >= 340 && size.height >= 380):
-                    VStack(alignment: .leading, spacing: 6) {
-                        Button { showsLibrary = false } label: {
-                            Label(String(localized: "appWidget.spotify.backToPlayer", defaultValue: "Player"), systemImage: "chevron.left")
-                        }
-                        .buttonStyle(.plain)
-                        SpotifyLibraryView()
-                    }
-                case .signedOut:
-                    SpotifyLibraryView()
-                case .notRunning:
-                    VStack(spacing: 10) {
-                        Image(systemName: "music.note").font(.largeTitle).foregroundStyle(.secondary)
-                        Button {
-                            spotify.playPause()
-                        } label: {
-                            Label(String(localized: "appWidget.spotify.playHidden", defaultValue: "Play on this Mac"), systemImage: "play.fill")
-                        }
-                        if let error = spotify.lastError { errorText(error) }
-                        if size.width >= 340 && size.height >= 380 {
-                            SpotifyLibraryView()
-                        } else {
-                            searchButton
-                        }
-                    }
-                case .stopped:
-                    VStack(spacing: 10) {
-                        Text(String(localized: "appWidget.spotify.stopped", defaultValue: "Nothing playing")).foregroundStyle(.secondary)
-                        Button { spotify.playPause() } label: { Image(systemName: "play.fill") }
-                    }
-                case .playing, .paused:
-                    if size.width < 260 || size.height < 200 {
-                        compact(size)
-                    } else if size.width >= 340 && size.height >= 380 {
-                        large(size)
-                    } else {
-                        medium(size)
-                    }
-                }
-            }
-            .frame(width: size.width, height: size.height)
-        }
-        .padding(10)
-        .background(Color(red: 0.07, green: 0.07, blue: 0.08))
-        .foregroundStyle(.white)
-        .onAppear { spotify.viewerAppeared() }
-        .onDisappear { spotify.viewerDisappeared() }
-    }
-
-    private func compact(_ size: CGSize) -> some View {
-        let disc = max(40, min(size.width, size.height) * 0.6)
-        return VStack(spacing: 6) {
-            VinylDisc(artworkURL: spotify.artworkURL, spinning: spotify.status == .playing)
-                .frame(width: disc, height: disc)
-            Text(spotify.track).font(.caption.bold()).lineLimit(1)
-            Button { spotify.next() } label: { Image(systemName: "forward.fill") }
-                .buttonStyle(.plain)
-        }
-    }
-
-    private func medium(_ size: CGSize) -> some View {
-        HStack(spacing: 14) {
-            artwork.frame(width: min(size.height * 0.8, size.width * 0.4), height: min(size.height * 0.8, size.width * 0.4))
-            VStack(alignment: .leading, spacing: 6) {
-                titleBlock
-                controls
-                searchButton
-            }
-            Spacer(minLength: 0)
-        }
-    }
-
-    private var searchButton: some View {
-        Button { showsLibrary = true } label: {
-            Label(String(localized: "appWidget.spotify.searchQueue", defaultValue: "Search & Queue"), systemImage: "magnifyingglass")
-                .font(.caption)
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(.white.opacity(0.75))
-    }
-
-    private func large(_ size: CGSize) -> some View {
-        VStack(spacing: 10) {
-            HStack(spacing: 12) {
-                artwork.frame(width: 76, height: 76)
-                VStack(alignment: .leading, spacing: 6) {
-                    titleBlock
-                    TimelineView(.periodic(from: .now, by: 1)) { context in
-                        let elapsed = spotify.status == .playing ? context.date.timeIntervalSince(spotify.positionReadAt) : 0
-                        ProgressView(value: min(spotify.position + elapsed, max(spotify.duration, 1)), total: max(spotify.duration, 1))
-                            .tint(.green)
-                    }
-                }
-            }
-            HStack(spacing: 18) {
-                Button(action: spotify.toggleShuffle) {
-                    Image(systemName: "shuffle").foregroundStyle(spotify.shuffling ? Color.green : Color.white.opacity(0.7))
-                }
-                controls
-                Button(action: spotify.toggleRepeat) {
-                    Image(systemName: "repeat").foregroundStyle(spotify.repeating ? Color.green : Color.white.opacity(0.7))
-                }
-            }
-            .buttonStyle(.plain)
-            SpotifyVolumeSlider(spotify: spotify)
-            SpotifyLibraryView()
-        }
-    }
-
-    private var artwork: some View {
-        AsyncImage(url: spotify.artworkURL) { image in
-            image.resizable().scaledToFill()
-        } placeholder: {
-            Color.white.opacity(0.08).overlay(Image(systemName: "music.note").foregroundStyle(.secondary))
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-    }
-
-    private var titleBlock: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(spotify.track).font(.headline).lineLimit(1)
-            Text(spotify.artist).font(.subheadline).foregroundStyle(.white.opacity(0.65)).lineLimit(1)
-        }
-    }
-
-    private var controls: some View {
-        HStack(spacing: 22) {
-            Button { spotify.previous() } label: { Image(systemName: "backward.fill") }
-            Button { spotify.playPause() } label: {
-                Image(systemName: spotify.status == .playing ? "pause.circle.fill" : "play.circle.fill").font(.title)
-            }
-            Button { spotify.next() } label: { Image(systemName: "forward.fill") }
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func errorText(_ error: String) -> some View {
-        Text(error).font(.caption2).foregroundStyle(.secondary).multilineTextAlignment(.center).lineLimit(3)
-    }
-}
-
-private struct VinylDisc: View {
+struct VinylDisc: View {
     let artworkURL: URL?
     let spinning: Bool
 
@@ -1034,27 +912,6 @@ private struct CalendarWidgetView: View {
     private func timeRange(_ event: EKEvent) -> String {
         if event.isAllDay { return String(localized: "appWidget.calendar.allDay", defaultValue: "All day") }
         return "\(event.startDate.formatted(date: .omitted, time: .shortened)) – \(event.endDate.formatted(date: .omitted, time: .shortened))"
-    }
-}
-
-/// Volume that only tells Spotify the level when the drag ends.
-private struct SpotifyVolumeSlider: View {
-    @ObservedObject var spotify: SpotifyModel
-    @State private var level: Double = 50
-    @State private var dragging = false
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "speaker.fill").font(.caption2).foregroundStyle(.white.opacity(0.6))
-            Slider(value: $level, in: 0...100) { editing in
-                dragging = editing
-                if !editing { spotify.setVolume(level) }
-            }
-            .tint(.green)
-            Image(systemName: "speaker.wave.3.fill").font(.caption2).foregroundStyle(.white.opacity(0.6))
-        }
-        .onAppear { level = spotify.volume }
-        .onChange(of: spotify.volume) { _, newValue in if !dragging { level = newValue } }
     }
 }
 

@@ -9,7 +9,7 @@ import SwiftUI
 /// flat and the view says why.
 final class SpotifyAudioSpectrum: @unchecked Sendable {
     static let shared = SpotifyAudioSpectrum()
-    static let bandCount = 48
+    static let bandCount = 64
 
     private let lock = NSLock()
     private var bands = [Float](repeating: 0, count: SpotifyAudioSpectrum.bandCount)
@@ -28,13 +28,28 @@ final class SpotifyAudioSpectrum: @unchecked Sendable {
     private var tapOutputUID: String?
     private var watchdog: DispatchSourceTimer?
 
-    private let fftSize = 2048
-    private let log2n: vDSP_Length = 11
+    // Spectrum after cava (github.com/karlstav/cava, MIT): 4096-point FFT every
+    // 1024 samples, log bands averaged with an EQ tilt, gravity falloff, light
+    // smoothing and auto-gain so the loudest bar just reaches the top.
+    private let fftSize = 4096
+    private let log2n: vDSP_Length = 12
+    private let hop = 1024
+    private let noiseReduction: Float = 0.7
     private let fftSetup: FFTSetup
     private let window: [Float]
     private var samples: [Float]
     private var fill = 0
     private var sampleRate: Double = 48_000
+    private var bandLow: [Int] = []
+    private var bandHigh: [Int] = []
+    private var bandEQ: [Float] = []
+    private var bandsRate: Double = 0
+    private var peaks = [Float](repeating: 0, count: SpotifyAudioSpectrum.bandCount)
+    private var falls = [Float](repeating: 0, count: SpotifyAudioSpectrum.bandCount)
+    private var memory = [Float](repeating: 0, count: SpotifyAudioSpectrum.bandCount)
+    private var previous = [Float](repeating: 0, count: SpotifyAudioSpectrum.bandCount)
+    private var sensitivity: Float = 1
+    private var sensitivityRamping = true
 
     private init() {
         fftSetup = vDSP_create_fftsetup(log2n, FFTRadix(kFFTRadix2))!
@@ -199,14 +214,37 @@ final class SpotifyAudioSpectrum: @unchecked Sendable {
             fill += 1
             if fill == fftSize {
                 analyze()
-                let half = fftSize / 2
-                samples.replaceSubrange(0..<half, with: samples[half..<fftSize])
-                fill = half
+                samples.replaceSubrange(0..<(fftSize - hop), with: samples[hop..<fftSize])
+                fill = fftSize - hop
             }
         }
     }
 
+    /// Bin ranges and EQ for log-spaced bands from 50 Hz to 10 kHz. Bass bands
+    /// narrower than a bin get one bin each, as cava does.
+    private func configureBands() {
+        let count = Self.bandCount
+        let half = fftSize / 2
+        let binHz = sampleRate / Double(fftSize)
+        let low = 50.0
+        let high = min(10_000, sampleRate / 2 - binHz)
+        var edges = (0...count).map { index in
+            min(half - 1, max(1, Int((low * pow(high / low, Double(index) / Double(count)) / binHz).rounded())))
+        }
+        for index in 1...count where edges[index] <= edges[index - 1] {
+            edges[index] = min(half - 1, edges[index - 1] + 1)
+        }
+        bandLow = (0..<count).map { edges[$0] }
+        bandHigh = (0..<count).map { max(edges[$0], edges[$0 + 1] - 1) }
+        // Pink-noise tilt (freq^0.85) so treble moves as much as bass; averaged over the band's bins.
+        bandEQ = (0..<count).map { index in
+            Float(pow(Double(edges[index + 1]) * binHz, 0.85)) / Float(bandHigh[index] - bandLow[index] + 1)
+        }
+        bandsRate = sampleRate
+    }
+
     private func analyze() {
+        if bandsRate != sampleRate { configureBands() }
         let half = fftSize / 2
         var peak: Float = 0
         vDSP_maxmgv(samples, 1, &peak, vDSP_Length(fftSize))
@@ -227,29 +265,49 @@ final class SpotifyAudioSpectrum: @unchecked Sendable {
                 vDSP_zvmags(&split, 1, &power, 1, vDSP_Length(half))
             }
         }
+        var magnitude = [Float](repeating: 0, count: half)
+        var length = Int32(half)
+        vvsqrtf(&magnitude, power, &length)
 
-        // Log-spaced bands from 40 Hz to 16 kHz; level from -70...-12 dB.
-        // ponytail: fixed dB window, add auto-gain if quiet masters look flat.
-        let binHz = sampleRate / Double(fftSize)
-        let norm = Float(fftSize * fftSize) / 4
+        // cava's smoothing at our frame rate: gravity falloff from each peak,
+        // a leaky integral, then auto-gain (fast down on overshoot, slow up).
+        let silent = peak < 0.0005
+        let framerateMod = Float(66 / (sampleRate / Double(hop)))
+        let gravityMod = pow(framerateMod, 2.5) * 2 / noiseReduction
+        let integralMod = pow(framerateMod, 0.1)
+        var overshoot = false
         var next = [Float](repeating: 0, count: Self.bandCount)
         for band in 0..<Self.bandCount {
-            let low = 40 * pow(400, Double(band) / Double(Self.bandCount))
-            let high = 40 * pow(400, Double(band + 1) / Double(Self.bandCount))
-            let lowBin = min(half - 1, max(1, Int(low / binHz)))
-            let highBin = min(half - 1, max(lowBin, Int(high / binHz)))
-            var strongest: Float = 0
-            for bin in lowBin...highBin { strongest = max(strongest, power[bin]) }
-            let decibels = 10 * log10(strongest / norm + 1e-12)
-            next[band] = min(1, max(0, (decibels + 70) / 58))
+            var sum: Float = 0
+            for bin in bandLow[band]...bandHigh[band] { sum += magnitude[bin] }
+            var value = sum * bandEQ[band] * 1e-5 * sensitivity
+            if value < previous[band] {
+                value = max(0, peaks[band] * (1 - falls[band] * falls[band] * gravityMod))
+                falls[band] += 0.028
+            } else {
+                peaks[band] = value
+                falls[band] = 0
+            }
+            previous[band] = value
+            value = memory[band] * noiseReduction / integralMod + value
+            memory[band] = value
+            if value > 1 {
+                overshoot = true
+                value = 1
+            }
+            next[band] = value
+        }
+        if overshoot {
+            sensitivity *= 1 - 0.02 * framerateMod
+            sensitivityRamping = false
+        } else if !silent {
+            sensitivity *= 1 + 0.001 * framerateMod
+            if sensitivityRamping { sensitivity *= 1 + 0.1 * framerateMod }
         }
 
         lock.lock()
-        for band in 0..<Self.bandCount {
-            let old = bands[band]
-            bands[band] = next[band] > old ? old + (next[band] - old) * 0.7 : max(next[band], old * 0.86)
-        }
-        if peak > 0.0008 { lastSignal = Date() }
+        bands = next
+        if !silent { lastSignal = Date() }
         lock.unlock()
     }
 }
@@ -259,14 +317,13 @@ enum SpotifyVisualizerStyle: String {
 }
 
 enum SpotifyVisualizerDrawing {
-    /// Level for position `u` (0 = bass, 1 = treble) between bands.
-    static func sample(_ levels: [Float], _ u: Double) -> CGFloat {
-        let position = min(max(u, 0), 1) * Double(levels.count - 1)
-        let index = Int(position)
-        let fraction = position - Double(index)
-        let a = Double(levels[index])
-        let b = Double(levels[min(index + 1, levels.count - 1)])
-        return CGFloat(a + (b - a) * fraction)
+    /// Strongest band in group `index` of `count` (bass first), so narrow
+    /// views still show each band's own movement instead of a blend.
+    static func level(_ levels: [Float], _ index: Int, of count: Int) -> CGFloat {
+        let total = levels.count
+        let start = min(total - 1, index * total / count)
+        let end = min(total, max(start + 1, (index + 1) * total / count))
+        return CGFloat(levels[start..<end].max() ?? 0)
     }
 
     static func neon(_ index: Int, of count: Int, time: Double) -> Color {
@@ -274,21 +331,21 @@ enum SpotifyVisualizerDrawing {
         return Color(hue: hue, saturation: 0.8, brightness: 0.82)
     }
 
-    /// Mirrored bars (bass in the middle). Focus: thin white lines around a
-    /// centre line. Lights: neon LED columns from the floor with a glow.
+    /// One bar per band, bass on the left. Focus: white lines around a centre
+    /// line. Lights: neon LED columns from the floor with a faint glow.
     static func drawBars(_ context: GraphicsContext, size: CGSize, levels: [Float], style: SpotifyVisualizerStyle, time: Double) {
         if style == .focus {
-            let count = max(16, Int(size.width / 6))
+            let count = min(levels.count, max(8, Int(size.width / 7)))
+            let slot = size.width / CGFloat(count)
             let mid = size.height / 2
             var path = Path()
             for index in 0..<count {
-                let u = abs(2 * Double(index) / Double(count - 1) - 1)
-                let x = (CGFloat(index) + 0.5) * size.width / CGFloat(count)
-                let height = max(1, sample(levels, u) * size.height * 0.95)
+                let x = (CGFloat(index) + 0.5) * slot
+                let height = max(1, level(levels, index, of: count) * size.height * 0.95)
                 path.move(to: CGPoint(x: x, y: mid - height / 2))
                 path.addLine(to: CGPoint(x: x, y: mid + height / 2))
             }
-            context.stroke(path, with: .color(.white), lineWidth: 1.5)
+            context.stroke(path, with: .color(.white), lineWidth: min(3, max(1.5, slot * 0.3)))
             var baseline = Path()
             baseline.move(to: CGPoint(x: 0, y: mid))
             baseline.addLine(to: CGPoint(x: size.width, y: mid))
@@ -296,15 +353,14 @@ enum SpotifyVisualizerDrawing {
             return
         }
 
-        let count = max(12, Int(size.width / 16))
+        let count = min(levels.count, max(8, Int(size.width / 14)))
         let slot = size.width / CGFloat(count)
         let barWidth = slot * 0.72
         let segment = max(3, size.height / 26)
         let gap = segment * 0.35
         func draw(_ context: GraphicsContext) {
             for index in 0..<count {
-                let u = abs(2 * Double(index) / Double(count - 1) - 1)
-                let lit = Int(sample(levels, u) * size.height / (segment + gap))
+                let lit = Int((level(levels, index, of: count) * size.height / (segment + gap)).rounded())
                 let color = neon(index, of: count, time: time)
                 for step in 0..<lit {
                     let rect = CGRect(
@@ -325,7 +381,8 @@ enum SpotifyVisualizerDrawing {
         draw(context)
     }
 
-    /// The bars wrapped into a ring, mirrored so both ends meet at the top.
+    /// The bars wrapped into a ring: bass at the bottom where both ends meet,
+    /// treble at the top.
     static func drawRing(_ context: GraphicsContext, size: CGSize, levels: [Float], style: SpotifyVisualizerStyle, time: Double) {
         let center = CGPoint(x: size.width / 2, y: size.height / 2)
         let radius = min(size.width, size.height) / 2
@@ -337,7 +394,8 @@ enum SpotifyVisualizerDrawing {
             for index in 0..<count {
                 let angle = Double(index) / Double(count) * 2 * .pi + .pi / 2
                 let u = abs(2 * Double(index) / Double(count) - 1)
-                let length = max(1.5, sample(levels, 1 - u) * reach)
+                let band = Int(((1 - u) * Double(levels.count - 1)).rounded())
+                let length = max(1.5, CGFloat(levels[band]) * reach)
                 let direction = CGPoint(x: cos(angle), y: sin(angle))
                 let start = CGPoint(x: center.x + direction.x * inner, y: center.y + direction.y * inner)
                 let end = CGPoint(x: center.x + direction.x * (inner + length), y: center.y + direction.y * (inner + length))

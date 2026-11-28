@@ -50,7 +50,7 @@ struct SpotifyPlayerView: View {
                     SpotifyConnectView()
                 } else if size.width < 260 || size.height < 200 {
                     compact(size)
-                } else if size.width < 640 || size.height < 430 {
+                } else if size.width < 760 || size.height < 430 {
                     medium(size)
                 } else {
                     full(size)
@@ -71,8 +71,12 @@ struct SpotifyPlayerView: View {
 
     private func loadRoute() async {
         switch route {
-        case .liked: listTracks = await api.likedTracks()
-        case .playlist(let playlist): listTracks = await api.playlistTracks(playlist)
+        case .liked:
+            listTracks = []
+            listTracks = await api.likedTracks()
+        case .playlist(let playlist):
+            listTracks = []
+            listTracks = await api.playlistTracks(playlist)
         case .queue: await api.refreshQueue()
         case .home, .search: break
         }
@@ -129,6 +133,7 @@ struct SpotifyPlayerView: View {
                 case .queue:
                     trackList(api.queue, numbered: false) { index in spotify.play(uri: api.queue[index].uri) }
                 case .library:
+                    if api.needsLibraryConsent { reconnectBanner }
                     ScrollView {
                         VStack(alignment: .leading, spacing: 4) {
                             ForEach(api.playlists) { playlist in
@@ -155,7 +160,7 @@ struct SpotifyPlayerView: View {
                     nowPlayingPanel.frame(width: 290)
                 }
             }
-            playerBar.frame(height: 76)
+            playerBar(width: size.width).frame(height: 76)
         }
         .padding(8)
     }
@@ -435,8 +440,11 @@ struct SpotifyPlayerView: View {
         .disabled(spotify.trackId == nil)
     }
 
-    private var playerBar: some View {
-        HStack(spacing: 12) {
+    /// Side columns shrink with the window; volume hides below 900pt so the
+    /// transport keeps room for its buttons.
+    private func playerBar(width: CGFloat) -> some View {
+        let showsVolume = width >= 900
+        return HStack(spacing: 12) {
             HStack(spacing: 12) {
                 SpotifyArtwork(url: spotify.artworkURL, corner: 4).frame(width: 56, height: 56)
                 VStack(alignment: .leading, spacing: 3) {
@@ -445,7 +453,7 @@ struct SpotifyPlayerView: View {
                 }
                 likeButton
             }
-            .frame(width: 280, alignment: .leading)
+            .frame(width: min(280, width * 0.28), alignment: .leading)
             SpotifyTransport(spotify: spotify, compactControls: false).frame(maxWidth: 620)
             HStack(spacing: 14) {
                 Button { route = route == .queue ? .home : .queue } label: {
@@ -457,12 +465,14 @@ struct SpotifyPlayerView: View {
                         .foregroundStyle(showsNowPlaying ? SpotifyStyle.green : SpotifyStyle.subtext)
                 }
                 .help(String(localized: "spotify.nowPlayingView", defaultValue: "Now playing view"))
-                Image(systemName: "speaker.wave.2.fill").foregroundStyle(SpotifyStyle.subtext)
-                SpotifyScrubber(value: spotify.volume / 100) { spotify.setVolume($0 * 100) }
-                    .frame(width: 96)
+                if showsVolume {
+                    Image(systemName: "speaker.wave.2.fill").foregroundStyle(SpotifyStyle.subtext)
+                    SpotifyScrubber(value: spotify.volume / 100) { spotify.setVolume($0 * 100) }
+                        .frame(width: 96)
+                }
             }
             .buttonStyle(.plain)
-            .frame(width: 220, alignment: .trailing)
+            .frame(width: showsVolume ? 220 : 64, alignment: .trailing)
         }
         .padding(.horizontal, 8)
     }

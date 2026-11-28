@@ -4,9 +4,9 @@ import CoreAudio
 import SwiftUI
 
 /// Live spectrum of Spotify's own audio, read through a Core Audio process tap
-/// (macOS 14.2+, asks once for system-audio permission). When the tap gives
-/// nothing (denied, older macOS, or playback on another device) the bars run a
-/// synthetic beat while Spotify reports playing.
+/// (macOS 14.2+, asks once for system-audio permission). When the tap hears
+/// nothing (permission denied, or playback on another device) the bars stay
+/// flat and the view says why.
 final class SpotifyAudioSpectrum: @unchecked Sendable {
     static let shared = SpotifyAudioSpectrum()
     static let bandCount = 48
@@ -68,25 +68,14 @@ final class SpotifyAudioSpectrum: @unchecked Sendable {
         }
     }
 
-    /// Band levels 0...1, bass first.
-    func levels(at date: Date, playing: Bool) -> [Float] {
-        guard playing else { return [Float](repeating: 0, count: Self.bandCount) }
+    /// Band levels 0...1, bass first, and whether audio has been heard in the
+    /// last 10 s (quiet intros and gaps still count as live).
+    func levels(at date: Date, playing: Bool) -> (bands: [Float], live: Bool) {
         lock.lock()
-        // Quiet intros and gaps stay real; only a tap that hears nothing for 10 s falls back.
         let live = date.timeIntervalSince(lastSignal) < 10
         let current = bands
         lock.unlock()
-        return live ? current : Self.synthetic(date.timeIntervalSinceReferenceDate)
-    }
-
-    // ponytail: synthetic beat stands in when no audio can be read; it does not follow the song.
-    private static func synthetic(_ t: Double) -> [Float] {
-        let beat = pow(max(0, cos(t * .pi * 4)), 6)
-        return (0..<bandCount).map { index in
-            let x = Double(index) / Double(bandCount)
-            let wobble = 0.5 + 0.5 * sin(t * (2.1 + x * 5) + Double(index) * 1.7)
-            return Float(min(1, (0.12 + 0.4 * wobble + 0.45 * beat * (1 - x)) * (1 - x * 0.55)))
-        }
+        return (playing && live ? current : [Float](repeating: 0, count: Self.bandCount), live)
     }
 
     // MARK: Tap
@@ -281,8 +270,8 @@ enum SpotifyVisualizerDrawing {
     }
 
     static func neon(_ index: Int, of count: Int, time: Double) -> Color {
-        let hue = (Double(index) / Double(max(count, 1)) + time * 0.08).truncatingRemainder(dividingBy: 1)
-        return Color(hue: hue, saturation: 1, brightness: 1)
+        let hue = (Double(index) / Double(max(count, 1)) + time * 0.04).truncatingRemainder(dividingBy: 1)
+        return Color(hue: hue, saturation: 0.8, brightness: 0.82)
     }
 
     /// Mirrored bars (bass in the middle). Focus: thin white lines around a
@@ -329,7 +318,8 @@ enum SpotifyVisualizerDrawing {
             }
         }
         context.drawLayer { glow in
-            glow.addFilter(.blur(radius: 9))
+            glow.opacity = 0.45
+            glow.addFilter(.blur(radius: 6))
             draw(glow)
         }
         draw(context)
@@ -367,7 +357,8 @@ enum SpotifyVisualizerDrawing {
         }
         if style == .lights {
             context.drawLayer { glow in
-                glow.addFilter(.blur(radius: 7))
+                glow.opacity = 0.45
+                glow.addFilter(.blur(radius: 5))
                 draw(glow)
             }
         }
@@ -391,9 +382,10 @@ struct SpotifyVisualizerView: View {
             let titleSize = min(34, max(14, geometry.size.height * 0.11))
             TimelineView(.animation(minimumInterval: 1.0 / 45, paused: !playing)) { timeline in
                 let time = timeline.date.timeIntervalSinceReferenceDate
-                let levels = SpotifyAudioSpectrum.shared.levels(at: timeline.date, playing: playing)
+                let reading = SpotifyAudioSpectrum.shared.levels(at: timeline.date, playing: playing)
+                let levels = reading.bands
                 ZStack {
-                    background(levels: levels, time: time)
+                    style == .focus ? Color.black : Color(red: 0.04, green: 0.04, blue: 0.06)
                     VStack(spacing: 4) {
                         title(size: titleSize, time: time)
                         Text(spotify.artist)
@@ -404,6 +396,7 @@ struct SpotifyVisualizerView: View {
                             SpotifyVisualizerDrawing.drawBars(context, size: size, levels: levels, style: style, time: time)
                         }
                         .padding(.top, 6)
+                        if playing && !reading.live { SpotifyNoAudioHint(compact: false) }
                     }
                     .padding(.horizontal, 16)
                     .padding(.vertical, 12)
@@ -425,28 +418,7 @@ struct SpotifyVisualizerView: View {
         if style == .focus {
             text.font(.system(size: size, weight: .ultraLight)).tracking(size * 0.08).foregroundStyle(.white)
         } else {
-            let color = SpotifyVisualizerDrawing.neon(Int(time * 2) % 12, of: 12, time: 0)
-            text.font(.system(size: size, weight: .black))
-                .foregroundStyle(color)
-                .shadow(color: color, radius: 10)
-        }
-    }
-
-    @ViewBuilder
-    private func background(levels: [Float], time: Double) -> some View {
-        if style == .focus {
-            Color.black
-        } else {
-            let bass = Double(levels.prefix(4).reduce(0, +) / 4)
-            ZStack {
-                Color(red: 0.03, green: 0.0, blue: 0.08)
-                RadialGradient(
-                    colors: [SpotifyVisualizerDrawing.neon(0, of: 1, time: time * 0.5).opacity(0.45 * bass), .clear],
-                    center: .bottom,
-                    startRadius: 0,
-                    endRadius: 420
-                )
-            }
+            text.font(.system(size: size, weight: .semibold)).foregroundStyle(.white)
         }
     }
 }
@@ -464,10 +436,13 @@ struct SpotifyVisualizerRing: View {
         GeometryReader { geometry in
             VStack(spacing: 4) {
                 TimelineView(.animation(minimumInterval: 1.0 / 45, paused: !playing)) { timeline in
-                    let levels = SpotifyAudioSpectrum.shared.levels(at: timeline.date, playing: playing)
+                    let reading = SpotifyAudioSpectrum.shared.levels(at: timeline.date, playing: playing)
                     Canvas { context, size in
-                        SpotifyVisualizerDrawing.drawRing(context, size: size, levels: levels, style: style,
+                        SpotifyVisualizerDrawing.drawRing(context, size: size, levels: reading.bands, style: style,
                                                           time: timeline.date.timeIntervalSinceReferenceDate)
+                    }
+                    .overlay {
+                        if playing && !reading.live { SpotifyNoAudioHint(compact: true) }
                     }
                 }
                 if geometry.size.height > 150 {
@@ -484,6 +459,40 @@ struct SpotifyVisualizerRing: View {
         .onHover { hovering = $0 }
         .onAppear { SpotifyAudioSpectrum.shared.acquire() }
         .onDisappear { SpotifyAudioSpectrum.shared.release() }
+    }
+}
+
+/// Shown while Spotify plays but no audio reaches the visualizer: usually the
+/// system-audio permission was declined, or playback is on another device.
+private struct SpotifyNoAudioHint: View {
+    let compact: Bool
+
+    private func openSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    var body: some View {
+        let message = String(localized: "spotify.visualizer.noAudio",
+                             defaultValue: "No audio from Spotify on this Mac. Allow Workmaxxing under Privacy & Security › Screen & System Audio Recording › System Audio Recording Only.")
+        if compact {
+            Button(action: openSettings) {
+                Image(systemName: "speaker.slash").font(.system(size: 16)).foregroundStyle(.white.opacity(0.7))
+            }
+            .buttonStyle(.plain)
+            .help(message)
+        } else {
+            HStack(spacing: 10) {
+                Image(systemName: "speaker.slash")
+                Text(message).lineLimit(2)
+                Button(String(localized: "spotify.visualizer.openSettings", defaultValue: "Open Settings"), action: openSettings)
+                    .buttonStyle(.plain)
+                    .underline()
+            }
+            .font(.system(size: 11))
+            .foregroundStyle(.white.opacity(0.65))
+        }
     }
 }
 

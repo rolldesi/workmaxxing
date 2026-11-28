@@ -2981,6 +2981,7 @@
 		298ED225758EC15A89E008F9 /* PiHookNeedsInputRegressionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9B0A2A7DE77E3E17F144879 /* PiHookNeedsInputRegressionTests.swift */; };
 		B3575000000000000000000A /* PiVaultAgentPersistenceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B35750000000000000000009 /* PiVaultAgentPersistenceTests.swift */; };
 		C12758000000000000000008 /* PlainPastePTYFixture.swift in Sources */ = {isa = PBXBuildFile; fileRef = C12758000000000000000009 /* PlainPastePTYFixture.swift */; };
+		0D0416B9BEFD4F8BD89B4E11 /* PomodoroView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2474883117D556745F9083B /* PomodoroView.swift */; };
 		5B0C00010000000000000005 /* PortalDividerCursorOcclusionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B0C00010000000000000006 /* PortalDividerCursorOcclusionTests.swift */; };
 		5B0C00010000000000000101 /* PortalDividerOverlayRepaintTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B0C00010000000000000102 /* PortalDividerOverlayRepaintTests.swift */; };
 		B1D5CEE0407545B6B57E3B0E /* PortalHitTestingPerformanceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4335E241A33344C48361AD51 /* PortalHitTestingPerformanceTests.swift */; };
@@ -3745,6 +3746,7 @@
 		A1338700000000000000000F /* SplitPaneGeometryProjectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A13387000000000000000010 /* SplitPaneGeometryProjectionTests.swift */; };
 		0928F192E46E73B3D73237D5 /* SplitSpaceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 751E2E409D9D8EED12988A80 /* SplitSpaceTests.swift */; };
 		A9A20A864155CAF7A9464974 /* SpotifyPlayerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F51699414C1BEEF7A924A51 /* SpotifyPlayerView.swift */; };
+		E405F8ED922F9E7D8BE2BFD9 /* SpotifyVisualizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA170D5E43269CAA12CE7151 /* SpotifyVisualizer.swift */; };
 		CCBFA1A78529AF58A6363913 /* SpotifyWebAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3DDC0362A89F5C16756EA52D /* SpotifyWebAPI.swift */; };
 		B2AC454B21E6D28A10AE1CCA /* SSHClipboardWriteTrustStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 18853FDEADE94462B183BD86 /* SSHClipboardWriteTrustStoreTests.swift */; };
 		BB778780CAC943B89A7D904E /* SSHConfiguredRemoteCommandHostTests+Harness.swift in Sources */ = {isa = PBXBuildFile; fileRef = EDF9EEAA233347858BCF3320 /* SSHConfiguredRemoteCommandHostTests+Harness.swift */; };
@@ -7683,6 +7685,7 @@
 		F9B0A2A7DE77E3E17F144879 /* PiHookNeedsInputRegressionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PiHookNeedsInputRegressionTests.swift"; sourceTree = "<group>"; };
 		B35750000000000000000009 /* PiVaultAgentPersistenceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PiVaultAgentPersistenceTests.swift; sourceTree = "<group>"; };
 		C12758000000000000000009 /* PlainPastePTYFixture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlainPastePTYFixture.swift; sourceTree = "<group>"; };
+		B2474883117D556745F9083B /* PomodoroView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PomodoroView.swift; sourceTree = "<group>"; };
 		5B0C00010000000000000006 /* PortalDividerCursorOcclusionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PortalDividerCursorOcclusionTests.swift; sourceTree = "<group>"; };
 		5B0C00010000000000000102 /* PortalDividerOverlayRepaintTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PortalDividerOverlayRepaintTests.swift; sourceTree = "<group>"; };
 		4335E241A33344C48361AD51 /* PortalHitTestingPerformanceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PortalHitTestingPerformanceTests.swift; sourceTree = "<group>"; };
@@ -8437,6 +8440,7 @@
 		A13387000000000000000010 /* SplitPaneGeometryProjectionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SplitPaneGeometryProjectionTests.swift; sourceTree = "<group>"; };
 		751E2E409D9D8EED12988A80 /* SplitSpaceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SplitSpaceTests.swift"; sourceTree = "<group>"; };
 		0F51699414C1BEEF7A924A51 /* SpotifyPlayerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpotifyPlayerView.swift; sourceTree = "<group>"; };
+		AA170D5E43269CAA12CE7151 /* SpotifyVisualizer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpotifyVisualizer.swift; sourceTree = "<group>"; };
 		3DDC0362A89F5C16756EA52D /* SpotifyWebAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpotifyWebAPI.swift; sourceTree = "<group>"; };
 		18853FDEADE94462B183BD86 /* SSHClipboardWriteTrustStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SSHClipboardWriteTrustStoreTests.swift"; sourceTree = "<group>"; };
 		EDF9EEAA233347858BCF3320 /* SSHConfiguredRemoteCommandHostTests+Harness.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SSHConfiguredRemoteCommandHostTests+Harness.swift"; sourceTree = "<group>"; };
@@ -12572,6 +12576,8 @@
 				C037CA7A6B20B3F495BAB401 /* PortTerminalDeviceLookup.swift */,
 				7195972CC9EBB2353ACFF8AB /* TestProcessDefaults.swift */,
 				B4D8C93336B3DC2F9B4299AA /* AgentMessageCenter.swift */,
+				AA170D5E43269CAA12CE7151 /* SpotifyVisualizer.swift */,
+				B2474883117D556745F9083B /* PomodoroView.swift */,
 				0F51699414C1BEEF7A924A51 /* SpotifyPlayerView.swift */,
 				865672E052904004896B2557 /* WelcomeWindow.swift */,
 				3DDC0362A89F5C16756EA52D /* SpotifyWebAPI.swift */,
@@ -16762,6 +16768,7 @@
 				D1F0A0990000000000000001 /* PhoneReplyInboxClient.swift in Sources */,
 				D1F0A0990000000000000003 /* PhoneReplyInboxCoordinator.swift in Sources */,
 				B79500210000000000000001 /* PIDPresence.swift in Sources */,
+				0D0416B9BEFD4F8BD89B4E11 /* PomodoroView.swift in Sources */,
 				D0C658660000000000000004 /* PortalSplitDividerCacheInvalidator.swift in Sources */,
 				D0C658660000000000000002 /* PortalSplitDividerRegion.swift in Sources */,
 				B79500310000000000000001 /* PortListenerScanResult.swift in Sources */,
@@ -17256,6 +17263,7 @@
 					A6AC72070000000000000001 /* SpinnerSpec.swift in Sources */,
 				A13387000000000000000005 /* SplitPaneGeometryProjection.swift in Sources */,
 				A9A20A864155CAF7A9464974 /* SpotifyPlayerView.swift in Sources */,
+				E405F8ED922F9E7D8BE2BFD9 /* SpotifyVisualizer.swift in Sources */,
 				CCBFA1A78529AF58A6363913 /* SpotifyWebAPI.swift in Sources */,
 				FEAC00000000000000000001 /* SSHFileExplorerMutationCommand.swift in Sources */,
 					E30780000000000000000012 /* SSHPTYAttachStartupCommandBuilder.swift in Sources */,

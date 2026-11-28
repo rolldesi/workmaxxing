@@ -131,7 +131,7 @@
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>A program running within cmux would like to access your photo library.</string>
 	<key>NSAudioCaptureUsageDescription</key>
-	<string>A program running within cmux would like to access your system's audio.</string>
+	<string>Workmaxxing listens to Spotify's audio to animate its music visualizer, and passes this access to programs you run in it.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>A program running within cmux would like to use speech recognition.</string>
 	<key>NSMotionUsageDescription</key>

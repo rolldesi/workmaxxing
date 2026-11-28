@@ -24,6 +24,7 @@ final class AppWidgetPanel: Panel, ObservableObject {
         case promptQueue
         case vault
         case calendar
+        case pomodoro
 
         var title: String {
             switch self {
@@ -32,6 +33,7 @@ final class AppWidgetPanel: Panel, ObservableObject {
             case .promptQueue: return String(localized: "appWidget.promptQueue.title", defaultValue: "Prompt Queue")
             case .vault: return String(localized: "appWidget.vault.title", defaultValue: "Obsidian Vault")
             case .calendar: return String(localized: "appWidget.calendar.title", defaultValue: "Calendar")
+            case .pomodoro: return String(localized: "appWidget.pomodoro.title", defaultValue: "Pomodoro")
             }
         }
 
@@ -42,6 +44,7 @@ final class AppWidgetPanel: Panel, ObservableObject {
             case .promptQueue: return "list.bullet.rectangle"
             case .vault: return "books.vertical"
             case .calendar: return "calendar"
+            case .pomodoro: return "timer"
             }
         }
     }
@@ -351,6 +354,7 @@ struct AppWidgetPanelView: View {
             case .promptQueue: PromptQueueView(panel: panel)
             case .vault: VaultView(panel: panel)
             case .calendar: CalendarWidgetView()
+            case .pomodoro: PomodoroView()
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

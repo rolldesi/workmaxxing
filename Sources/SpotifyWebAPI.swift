@@ -37,6 +37,7 @@ final class SpotifyWebAPI: NSObject, ObservableObject {
     private static let scopes = (["user-read-playback-state", "user-modify-playback-state", "user-read-currently-playing"]
         + libraryScopes.sorted()).joined(separator: " ")
     private static let grantedScopesKey = "cmuxFork.spotify.grantedScopes"
+    private static let recentSearchesKey = "cmuxFork.spotify.recentSearches"
 
     struct Track: Identifiable, Hashable {
         let id: String
@@ -63,6 +64,8 @@ final class SpotifyWebAPI: NSObject, ObservableObject {
     }
     @Published private(set) var isSignedIn: Bool
     @Published private(set) var searchResults: [Track] = []
+    /// Searches made here, newest first. Spotify's API doesn't expose the app's own history.
+    @Published private(set) var recentSearches: [String] = []
     @Published private(set) var queue: [Track] = []
     @Published private(set) var playlists: [Playlist] = []
     @Published private(set) var recent: [Track] = []
@@ -81,6 +84,7 @@ final class SpotifyWebAPI: NSObject, ObservableObject {
         clientId = UserDefaults.standard.string(forKey: Self.clientIdKey) ?? ""
         isSignedIn = SpotifyKeychain.readRefreshToken() != nil
         grantedScopes = Set(UserDefaults.standard.stringArray(forKey: Self.grantedScopesKey) ?? [])
+        recentSearches = UserDefaults.standard.stringArray(forKey: Self.recentSearchesKey) ?? []
         super.init()
     }
 
@@ -208,13 +212,25 @@ final class SpotifyWebAPI: NSObject, ObservableObject {
     func search(_ text: String) async {
         let query = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { searchResults = []; return }
+        rememberSearch(query)
         guard let data = await call("GET", "/search", query: [
             URLQueryItem(name: "q", value: query),
             URLQueryItem(name: "type", value: "track"),
-            URLQueryItem(name: "limit", value: "25"),
+            URLQueryItem(name: "limit", value: "10"),
         ]) else { return }
         let page = try? JSONDecoder().decode(SearchJSON.self, from: data)
         searchResults = page?.tracks.items.compactMap(\.track) ?? []
+    }
+
+    func forgetSearch(_ text: String) {
+        recentSearches.removeAll { $0 == text }
+        UserDefaults.standard.set(recentSearches, forKey: Self.recentSearchesKey)
+    }
+
+    private func rememberSearch(_ query: String) {
+        recentSearches.removeAll { $0.caseInsensitiveCompare(query) == .orderedSame }
+        recentSearches = Array(([query] + recentSearches).prefix(10))
+        UserDefaults.standard.set(recentSearches, forKey: Self.recentSearchesKey)
     }
 
     func refreshQueue() async {
@@ -246,25 +262,25 @@ final class SpotifyWebAPI: NSObject, ObservableObject {
     }
 
     func playlistTracks(_ playlist: Playlist) async -> [Track] {
-        guard let data = await call("GET", "/playlists/\(playlist.id)/tracks", query: [URLQueryItem(name: "limit", value: "100")]),
+        guard let data = await call("GET", "/playlists/\(playlist.id)/items", query: [URLQueryItem(name: "limit", value: "100")]),
               let page = try? JSONDecoder().decode(ItemsJSON.self, from: data) else { return [] }
-        return page.items.compactMap { $0.track?.track }
+        return page.items.compactMap { $0.entry?.track }
     }
 
     func likedTracks() async -> [Track] {
         guard let data = await call("GET", "/me/tracks", query: [URLQueryItem(name: "limit", value: "50")]),
               let page = try? JSONDecoder().decode(ItemsJSON.self, from: data) else { return [] }
-        return page.items.compactMap { $0.track?.track }
+        return page.items.compactMap { $0.entry?.track }
     }
 
     func isLiked(trackId: String) async -> Bool {
-        guard let data = await call("GET", "/me/tracks/contains", query: [URLQueryItem(name: "ids", value: trackId)]),
+        guard let data = await call("GET", "/me/library/contains", query: [URLQueryItem(name: "uris", value: "spotify:track:\(trackId)")]),
               let flags = try? JSONDecoder().decode([Bool].self, from: data) else { return false }
         return flags.first ?? false
     }
 
     func setLiked(trackId: String, _ liked: Bool) async {
-        _ = await call(liked ? "PUT" : "DELETE", "/me/tracks", query: [URLQueryItem(name: "ids", value: trackId)])
+        _ = await call(liked ? "PUT" : "DELETE", "/me/library", query: [URLQueryItem(name: "uris", value: "spotify:track:\(trackId)")])
     }
 
     // MARK: Playback
@@ -349,6 +365,7 @@ final class SpotifyWebAPI: NSObject, ObservableObject {
             let (data, response) = try await URLSession.shared.data(for: request)
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             guard (200..<300).contains(status) else {
+                Self.trace("api: \(method) \(path) -> HTTP \(status) \(Self.errorMessage(data) ?? "")")
                 lastError = Self.errorMessage(data)
                     ?? String(format: String(localized: "spotify.api.httpError", defaultValue: "Spotify returned error %d."), status)
                 return nil
@@ -425,7 +442,12 @@ final class SpotifyWebAPI: NSObject, ObservableObject {
 
     /// Pages whose items wrap a track (playlist items, liked songs, recently played).
     private struct ItemsJSON: Decodable {
-        struct Item: Decodable { let track: TrackJSON? }
+        struct Item: Decodable {
+            let track: TrackJSON?
+            /// Playlist items moved their track from "track" to "item" in Feb 2026.
+            let item: TrackJSON?
+            var entry: TrackJSON? { item ?? track }
+        }
         let items: [Item]
     }
 
@@ -440,6 +462,7 @@ final class SpotifyWebAPI: NSObject, ObservableObject {
             let owner: Owner?
             let images: [Image]?
             let tracks: Tracks?
+            let items: Tracks?
 
             var playlist: Playlist {
                 Playlist(
@@ -448,7 +471,7 @@ final class SpotifyWebAPI: NSObject, ObservableObject {
                     name: name,
                     owner: owner?.display_name ?? "",
                     imageURL: images?.first.flatMap { URL(string: $0.url) },
-                    trackCount: tracks?.total ?? 0
+                    trackCount: (items ?? tracks)?.total ?? 0
                 )
             }
         }

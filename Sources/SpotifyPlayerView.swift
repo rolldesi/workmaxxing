@@ -40,7 +40,11 @@ struct SpotifyPlayerView: View {
     @State private var route: SpotifyRoute = .home
     @State private var query = ""
     @State private var listTracks: [SpotifyWebAPI.Track] = []
+    @State private var showsVisualizer = false
+    @State private var listLoaded = false
+    @State private var hoveringCompact = false
     @State private var showsNowPlaying = true
+    @FocusState private var searchFocused: Bool
 
     var body: some View {
         GeometryReader { geometry in
@@ -48,8 +52,17 @@ struct SpotifyPlayerView: View {
             Group {
                 if api.clientId.isEmpty || !api.isSignedIn {
                     SpotifyConnectView()
+                } else if size.width >= size.height * 1.8 && size.height < 430 {
+                    // Wide but short: the bars on their own.
+                    SpotifyVisualizerView(close: nil)
                 } else if size.width < 260 || size.height < 200 {
-                    compact(size)
+                    if showsVisualizer {
+                        SpotifyVisualizerRing { showsVisualizer = false }
+                    } else {
+                        compact(size)
+                    }
+                } else if showsVisualizer {
+                    SpotifyVisualizerView { showsVisualizer = false }
                 } else if size.width < 760 || size.height < 430 {
                     medium(size)
                 } else {
@@ -72,11 +85,15 @@ struct SpotifyPlayerView: View {
     private func loadRoute() async {
         switch route {
         case .liked:
+            listLoaded = false
             listTracks = []
             listTracks = await api.likedTracks()
+            listLoaded = true
         case .playlist(let playlist):
+            listLoaded = false
             listTracks = []
             listTracks = await api.playlistTracks(playlist)
+            listLoaded = true
         case .queue: await api.refreshQueue()
         case .home, .search: break
         }
@@ -97,6 +114,19 @@ struct SpotifyPlayerView: View {
             .buttonStyle(.plain)
         }
         .padding(8)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay(alignment: .topTrailing) {
+            if hoveringCompact { visualizerButton.padding(6) }
+        }
+        .onHover { hoveringCompact = $0 }
+    }
+
+    private var visualizerButton: some View {
+        Button { showsVisualizer = true } label: {
+            Image(systemName: "waveform").foregroundStyle(SpotifyStyle.subtext)
+        }
+        .buttonStyle(.plain)
+        .help(String(localized: "spotify.visualizer.open", defaultValue: "Visualizer"))
     }
 
     // MARK: Medium
@@ -113,7 +143,11 @@ struct SpotifyPlayerView: View {
                     Text(spotify.track.isEmpty ? String(localized: "spotify.nothingPlaying", defaultValue: "Nothing playing") : spotify.track)
                         .font(.system(size: 16, weight: .bold)).lineLimit(2)
                     Text(spotify.artist).font(.system(size: 12)).foregroundStyle(SpotifyStyle.subtext).lineLimit(1)
-                    likeButton.padding(.top, 2)
+                    HStack(spacing: 14) {
+                        likeButton
+                        visualizerButton
+                    }
+                    .padding(.top, 2)
                 }
                 Spacer(minLength: 0)
             }
@@ -129,7 +163,11 @@ struct SpotifyPlayerView: View {
                 switch mediumTab {
                 case .search:
                     searchField
-                    trackList(api.searchResults, numbered: false) { index in spotify.play(uris: api.searchResults.map(\.uri), startingAt: index) }
+                    if query.isEmpty || api.searchResults.isEmpty {
+                        ScrollView { recentSearchList }
+                    } else {
+                        trackList(api.searchResults, numbered: false) { index in spotify.play(uris: api.searchResults.map(\.uri), startingAt: index) }
+                    }
                 case .queue:
                     trackList(api.queue, numbered: false) { index in spotify.play(uri: api.queue[index].uri) }
                 case .library:
@@ -187,10 +225,13 @@ struct SpotifyPlayerView: View {
             TextField(String(localized: "spotify.searchPrompt", defaultValue: "What do you want to play?"), text: $query)
                 .textFieldStyle(.plain)
                 .font(.system(size: 14))
-                .onSubmit {
-                    route = .search
-                    mediumTab = .search
-                    Task { await api.search(query) }
+                .focused($searchFocused)
+                .onSubmit { runSearch(query) }
+                .onChange(of: searchFocused) { _, focused in
+                    if focused {
+                        route = .search
+                        mediumTab = .search
+                    }
                 }
         }
         .padding(.horizontal, 14)
@@ -251,6 +292,11 @@ struct SpotifyPlayerView: View {
                                art: AnyView(SpotifyArtwork(url: playlist.imageURL, corner: 6)),
                                play: { spotify.play(context: playlist.uri) })
                     trackRows(listTracks) { index in spotify.play(context: playlist.uri, from: listTracks[index].uri) }
+                    if listLoaded && listTracks.isEmpty {
+                        Text(String(localized: "spotify.playlist.hiddenTracks", defaultValue: "Spotify only lists the songs in playlists you own or collaborate on. Press play to listen to this one."))
+                            .font(.system(size: 13))
+                            .foregroundStyle(SpotifyStyle.subtext)
+                    }
                 case .queue: queueContent
                 }
             }
@@ -303,11 +349,37 @@ struct SpotifyPlayerView: View {
 
     private var searchResults: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(query.isEmpty ? String(localized: "spotify.search", defaultValue: "Search")
-                 : String(format: String(localized: "spotify.resultsFor", defaultValue: "Results for “%@”"), query))
-                .font(.system(size: 22, weight: .bold))
-            trackRows(api.searchResults, showsQueueButton: true) { index in
-                spotify.play(uris: api.searchResults.map(\.uri), startingAt: index)
+            if query.isEmpty || api.searchResults.isEmpty {
+                recentSearchList
+            } else {
+                Text(String(format: String(localized: "spotify.resultsFor", defaultValue: "Results for “%@”"), query))
+                    .font(.system(size: 22, weight: .bold))
+                trackRows(api.searchResults, showsQueueButton: true) { index in
+                    spotify.play(uris: api.searchResults.map(\.uri), startingAt: index)
+                }
+            }
+        }
+    }
+
+    private func runSearch(_ text: String) {
+        query = text
+        route = .search
+        mediumTab = .search
+        Task { await api.search(text) }
+    }
+
+    private var recentSearchList: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(String(localized: "spotify.recentSearches", defaultValue: "Recent searches"))
+                .font(.system(size: 18, weight: .bold))
+                .padding(.bottom, 4)
+            if api.recentSearches.isEmpty {
+                Text(String(localized: "spotify.recentSearches.empty", defaultValue: "Your searches will show up here."))
+                    .font(.system(size: 13))
+                    .foregroundStyle(SpotifyStyle.subtext)
+            }
+            ForEach(api.recentSearches, id: \.self) { text in
+                SpotifyRecentSearchRow(text: text, run: { runSearch(text) }, remove: { api.forgetSearch(text) })
             }
         }
     }
@@ -456,6 +528,7 @@ struct SpotifyPlayerView: View {
             .frame(width: min(280, width * 0.28), alignment: .leading)
             SpotifyTransport(spotify: spotify, compactControls: false).frame(maxWidth: 620)
             HStack(spacing: 14) {
+                visualizerButton
                 Button { route = route == .queue ? .home : .queue } label: {
                     Image(systemName: "list.bullet").foregroundStyle(route == .queue ? SpotifyStyle.green : SpotifyStyle.subtext)
                 }
@@ -472,7 +545,7 @@ struct SpotifyPlayerView: View {
                 }
             }
             .buttonStyle(.plain)
-            .frame(width: showsVolume ? 220 : 64, alignment: .trailing)
+            .frame(width: showsVolume ? 250 : 96, alignment: .trailing)
         }
         .padding(.horizontal, 8)
     }
@@ -630,6 +703,34 @@ private struct SpotifyPlaylistCard: View {
         .background(RoundedRectangle(cornerRadius: 8).fill(hovering ? SpotifyStyle.elevated : .clear))
         .contentShape(Rectangle())
         .onTapGesture(perform: open)
+        .onHover { hovering = $0 }
+    }
+}
+
+/// A past search: click to run it again, x (on hover) to forget it.
+private struct SpotifyRecentSearchRow: View {
+    let text: String
+    let run: () -> Void
+    let remove: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "clock.arrow.circlepath").foregroundStyle(SpotifyStyle.subtext)
+            Text(text).font(.system(size: 14)).lineLimit(1)
+            Spacer()
+            if hovering {
+                Button(action: remove) { Image(systemName: "xmark") }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(SpotifyStyle.subtext)
+                    .help(String(localized: "spotify.recentSearches.remove", defaultValue: "Remove from recent searches"))
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(RoundedRectangle(cornerRadius: 4).fill(hovering ? Color.white.opacity(0.08) : .clear))
+        .contentShape(Rectangle())
+        .onTapGesture(perform: run)
         .onHover { hovering = $0 }
     }
 }

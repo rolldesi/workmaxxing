@@ -194,6 +194,7 @@ struct LeftSidebarFilesOverlay: View {
 /// Recently opened folders, projects and files, newest first.
 enum LeftSidebarRecents {
     private static let key = "cmuxFork.leftSidebarRecents"
+    private static let openedKey = "cmuxFork.leftSidebarRecentsOpened"
 
     static func load() -> [String] {
         (UserDefaults.standard.stringArray(forKey: key) ?? [])
@@ -203,7 +204,18 @@ enum LeftSidebarRecents {
     static func add(_ path: String) {
         var list = (UserDefaults.standard.stringArray(forKey: key) ?? []).filter { $0 != path }
         list.insert(path, at: 0)
-        UserDefaults.standard.set(Array(list.prefix(12)), forKey: key)
+        list = Array(list.prefix(12))
+        UserDefaults.standard.set(list, forKey: key)
+        var opened = (UserDefaults.standard.dictionary(forKey: openedKey) as? [String: Double] ?? [:])
+            .filter { list.contains($0.key) }
+        opened[path] = Date().timeIntervalSince1970
+        UserDefaults.standard.set(opened, forKey: openedKey)
+    }
+
+    /// When each recent folder was last opened.
+    static func openedDates() -> [String: Date] {
+        (UserDefaults.standard.dictionary(forKey: openedKey) as? [String: Double] ?? [:])
+            .mapValues { Date(timeIntervalSince1970: $0) }
     }
 
     static func clear() {

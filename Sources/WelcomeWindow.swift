@@ -10,11 +10,19 @@ final class WelcomeWindowController: NSObject, NSWindowDelegate {
     static let showAtLaunchKey = "cmuxFork.welcome.showAtLaunch"
 
     private var window: NSWindow?
+    /// The empty workspace a fresh launch starts with; the first project opened
+    /// from the start window takes its place.
+    private static var startupWorkspaceId: UUID?
 
     static func showAtLaunchIfEnabled() {
         guard UserDefaults.standard.object(forKey: showAtLaunchKey) as? Bool ?? true else { return }
-        // After session restore has put the main window up.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { shared.show() }
+        // After the main window is up.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+            if let tabs = AppDelegate.shared?.tabManager?.tabs, tabs.count == 1 {
+                startupWorkspaceId = tabs[0].id
+            }
+            shared.show()
+        }
     }
 
     func show() {
@@ -65,6 +73,13 @@ final class WelcomeWindowController: NSObject, NSWindowDelegate {
         if agents > 0, !trimmed.isEmpty, let layout = agentLayout(count: agents, command: trimmed) {
             workspace.applyCustomLayout(layout, baseCwd: folder)
         }
+        if let blankId = startupWorkspaceId,
+           let blank = tabManager.tabs.first(where: { $0.id == blankId }),
+           blank.id != workspace.id,
+           blank.panels.count == 1 {
+            tabManager.closeWorkspace(blank, recordHistory: false)
+        }
+        startupWorkspaceId = nil
     }
 
     /// Columns of boxes, like the presets in cmux.json: 8 agents is 2, 2, 4.
@@ -318,6 +333,7 @@ private struct WelcomeView: View {
 
     private func load() async {
         let recentPaths = LeftSidebarRecents.load()
+        let opened = LeftSidebarRecents.openedDates()
         let found = await Task.detached(priority: .userInitiated) { () -> ([WelcomeFolder], [WelcomeFolder]) in
             let home = FileManager.default.homeDirectoryForCurrentUser.path
             let roots = ["Desktop/Projects", "Desktop/Full Scale Projects", "Developer", "Projects", "Code", "src"]
@@ -328,7 +344,11 @@ private struct WelcomeView: View {
                 let modified = (try? FileManager.default.attributesOfItem(atPath: path)[.modificationDate] as? Date) ?? .distantPast
                 return WelcomeFolder(path: path, modified: modified)
             }
-            let recents = recentPaths.compactMap(folder)
+            // Recents show when they were last opened here; older entries fall back to the folder's last change.
+            let recents = recentPaths.compactMap { path in
+                folder(path).map { WelcomeFolder(path: $0.path, modified: opened[path] ?? $0.modified) }
+            }
+            .sorted { $0.modified > $1.modified }
             let projects = roots.flatMap { root -> [WelcomeFolder] in
                 let children = (try? FileManager.default.contentsOfDirectory(atPath: root)) ?? []
                 return children.filter { !$0.hasPrefix(".") }.compactMap { folder((root as NSString).appendingPathComponent($0)) }

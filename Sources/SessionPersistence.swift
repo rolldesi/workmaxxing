@@ -252,6 +252,11 @@ enum SessionRestorePolicy {
         if isRunningUnderAutomatedTests(environment: environment) {
             return false
         }
+        // Fork: with the start window on, every launch begins there instead of
+        // reopening the last session (WelcomeWindowController.showAtLaunchKey).
+        if UserDefaults.standard.object(forKey: "cmuxFork.welcome.showAtLaunch") as? Bool ?? true {
+            return false
+        }
 
         let extraArgs = arguments
             .dropFirst()
